@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET            # zum Lesen der XML-Daten der Stad
 from datetime import datetime, timedelta, time, date
 from zoneinfo import ZoneInfo
 from pathlib import Path
+from time import sleep
 
 import requests                               # Webseiten/Dateien herunterladen
 import pdfplumber                             # Text aus PDF auslesen
@@ -47,6 +48,9 @@ NACHLAUF = timedelta(hours=1)     # Abreise-Stau nach dem Ende
 
 ERINNERUNG = time(14, 30)         # Uhrzeit der Erinnerung an Werktagen
 
+VERSUCHE = 5                      # So oft wird das Arena-PDF hoechstens abgerufen
+PAUSE = 60                        # Sekunden Wartezeit zwischen zwei Versuchen
+
 # ---------------------------------------------------------------------------
 # Muster zum Erkennen von Daten im Text
 # ---------------------------------------------------------------------------
@@ -62,9 +66,31 @@ DATUM_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})")       # z. B. 2026-12-24
 # Quelle 1: Barclays Arena
 # ---------------------------------------------------------------------------
 
+def lade_arena_pdf():
+    """Laedt das Arena-PDF. Kommt kein vollstaendiges PDF an (z. B. weil die
+    Seite kurz gestoert ist), wird der Abruf nach einer Pause wiederholt."""
+    for versuch in range(1, VERSUCHE + 1):
+        try:
+            antwort = requests.get(ARENA_PDF, timeout=60)
+            antwort.raise_for_status()
+            inhalt = antwort.content
+            # Ein vollstaendiges PDF beginnt mit %PDF- und endet mit %%EOF
+            if b"%PDF-" in inhalt[:1024] and b"%%EOF" in inhalt[-1024:]:
+                return inhalt
+            fehler = (f"kein vollstaendiges PDF, {len(inhalt)} Bytes, "
+                      f"Typ {antwort.headers.get('Content-Type')}, "
+                      f"Anfang: {inhalt[:200]!r}")
+        except requests.RequestException as e:
+            fehler = str(e)
+        print(f"Arena-PDF, Versuch {versuch} von {VERSUCHE}: {fehler}", flush=True)
+        if versuch < VERSUCHE:
+            sleep(PAUSE)
+    # Abbrechen, damit der bisherige Kalender unveraendert bestehen bleibt
+    raise RuntimeError("Arena-PDF konnte nicht geladen werden")
+
 def arena_events():
     """Laedt das Arena-PDF und liefert pro Vorstellung (Beginn, Titel, Ort)."""
-    pdf = requests.get(ARENA_PDF, timeout=60).content
+    pdf = lade_arena_pdf()
 
     # Den Text aller Seiten zu einem langen Text zusammenfuegen
     text = ""
